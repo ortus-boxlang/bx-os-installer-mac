@@ -1,0 +1,184 @@
+# BxOS on Apple Silicon Macs: the contract (draft for review)
+
+Status: draft, 2026-12-31. Nothing here is built. Each section ends with what is decided, what to prove in a spike, and the open questions for the owner.
+
+## 1. What we are building
+
+BxOS installs next to macOS on an Apple Silicon Mac, from macOS, with no USB stick. It rests on two upstream projects and adds our own pieces on top.
+
+| Piece | Who makes it | License |
+|---|---|---|
+| The macOS side of the install: shrink APFS, the stub volume, Apple firmware, m1n1 stage 1, the Recovery step | Asahi Linux `asahi-installer`, pinned to a release tag (today v0.9.2) | MIT |
+| The Linux boot stack and Apple drivers: `linux-asahi`, `m1n1`, `uboot-asahi`, Mesa, firmware tools | Asahi Linux packages through the Asahi Alarm repository | various open source |
+| The BxOS disk image for Macs, first boot, encryption, recovery key, team policy, compliance | bx-os (this work) | ours |
+| The terminal installer (`curl -fsSL https://bxos.ai/mac \| sh`) | bx-os-installer-mac (this repo) | ours |
+| The Mac app "BxOS Installer" and its command line `bxos-mac` | bx-os-installer-mac (this repo) | ours |
+
+Omarchy's installer (MIT) was studied for ideas only. We write our own code.
+
+## 2. The flow a person sees
+
+1. **Check.** Is this an Apple Silicon Mac BxOS supports (section 9), a macOS version Asahi's engine accepts (confirm in the spike), booted from the internal disk, enough free space, on power?
+2. **Plan.** A disk bar: macOS, free, BxOS. Default 128 GB for BxOS, at least 40 GB; macOS keeps at least 40 GB. The download starts while the person decides.
+3. **Approve.** Install unlocks only when the download is verified and the person ticks "I have a current backup". Then the macOS admin password.
+4. **Install from macOS.** Asahi's engine shrinks APFS, makes the stub and the BxOS partitions, writes the BxOS image. Then our step: write the answers (section 6) onto the new boot partition.
+5. **Recovery (Apple's rule, cannot be skipped).** Shut down, hold the power button, choose BxOS, type the macOS password. Asahi's step sets the boot policy for the BxOS volume only; macOS keeps Full Security.
+6. **First boot of BxOS.** Set the account password and the disk passphrase. The disk is encrypted in place, the recovery key is shown as text and a QR code, and escrowed when the team policy asks (section 7). Then Setup runs, the team policy applies, and the compliance report is made.
+
+## 3. Where each part lives
+
+| Repo | Adds |
+|---|---|
+| bx-os | factory target `apple` (section 4), Mac first boot (section 7), `security disk encrypt` made real, `security disk recovery-key`, escrow, docs, CI image build |
+| bx-os-installer-mac | `bootstrap.sh` (the one-liner), the pinned engine and its lock file, `bxos-mac` (command line), the app, the `.pkg` for MDM, signing and notarization, release |
+
+## 4. The disk image (bx-os, factory `TARGET=image EDITION=mac`)
+
+- **Base:** Arch Linux ARM plus the Asahi Alarm repository, our `[bxos]` repository first. Kernel `linux-asahi`, boot chain m1n1 stage 2, then U-Boot, then **Limine** (as on every other BxOS). If Limine under U-Boot fails the spike, GRUB (what Asahi Alarm ships) is the fallback.
+- **Layout:** ESP (FAT32, 1 GiB, our kernels and snapshot entries, mounted at `/boot`), root btrfs with `@ @home @log @pkg @snapshots`, grown to the chosen size at first boot. Same layout as the Try image and the ISO installer.
+- **Shipped plain.** Encryption happens at first boot (section 7), because a prebuilt image cannot hold a per-Mac key.
+- **The package for Asahi's engine:** a zip with `esp/` (a tree) and `root.img`, plus an `installer_data.json` entry:
+
+```json
+{
+  "os_list": [{
+    "name": "BxOS",
+    "default_os_name": "BxOS",
+    "boot_object": "m1n1.bin",
+    "next_object": "m1n1/boot.bin",
+    "package": "bxos-mac-CHANNEL-VERSION.zip",
+    "icon": "bxos.icns",
+    "supported_fw": ["13.5", "..."],
+    "partitions": [
+      { "name": "EFI", "type": "EFI", "format": "fat", "size": "1073741824B", "volume_id": "0x...", "copy_firmware": true, "copy_installer_data": true, "source": "esp" },
+      { "name": "Root", "type": "Linux", "size": "21474836480B", "expand": true, "image": "root.img" }
+    ]
+  }]
+}
+```
+
+- **Image record** next to the zip, as the Try image has: `IMAGE` (sha256 of each member), `PACKAGES` (name, version, repository), `BUILD` (commit, date, channel). The same identity goes into `/usr/share/bxos/image.json` in the image.
+- **Checks before release (the build fails on any):** no secrets or lab keys; no `get-task-allow`-style debug leftovers; the kernel and m1n1 in the image match their packages; first boot rehearsed with no network.
+
+Spike (MAC-1): Limine under U-Boot on Asahi; the root image size; `supported_fw` values; whether `/boot` on the ESP works with the m1n1 stage 2 Asahi installs there.
+
+## 5. Releases and the signed catalog
+
+- **Where:** our S3 bucket, `bxos/mac/{snapshot,stable}/`, served at `https://downloads.../bxos/mac/` (the host the ISO and Try images already use).
+- **Catalog:** `catalog.json` plus `catalog.json.sig` (Ed25519). The public key is built into `bootstrap.sh` and the app; the private key is only a CI secret.
+
+```json
+{
+  "v": 1, "channel": "stable", "sequence": 42, "published": "2027-01-15T10:00:00Z",
+  "engine": { "version": "0.9.2", "url": "...", "sha256": "..." },
+  "image": { "version": "1.1.0", "installer_data": "...", "package": "...", "sha256": "...", "bytes": 0 },
+  "models": [ { "board": "j293ap", "name": "MacBook Pro (13-inch, M1, 2020)", "chip": "t8103", "support": "full" } ],
+  "minimum_app": "1.0.0"
+}
+```
+
+- `sequence` only goes up: the app keeps the highest one seen per channel and refuses an older catalog (no rollback attacks).
+- Every download is checked by size and sha256 before use; a failed check deletes the file.
+- Channels: `stable` (default) and `snapshot`, as BxOS elsewhere.
+
+## 6. The terminal installer and `bxos-mac`
+
+### 6.1 `curl -fsSL https://bxos.ai/mac | sh`
+
+`bootstrap.sh` (POSIX sh, runs on stock macOS):
+1. Refuses: not macOS, not arm64, booted from an external disk.
+2. Downloads and verifies the catalog (signature, sequence), then the pinned engine (sha256).
+3. Writes a local `installer_data.json` from the catalog and runs Asahi's engine with `INSTALLER_DATA` and `REPO_BASE` pointing at it and at our S3 (Asahi's engine supports these settings; checked in `src/main.py`).
+4. After the engine finishes, mounts the new ESP and writes `bxos/answers.json` when answers were given (`BXOS_ANSWERS=FILE`).
+5. Prints the Recovery steps.
+
+This is MAC-2, the first release. Asahi's engine stays interactive in the terminal here.
+
+### 6.2 `bxos-mac` (ships inside the app, also for scripts and MDM)
+
+| Command | What it does | Exits |
+|---|---|---|
+| `bxos-mac check [--json]` | The Mac, macOS version, disk, power, FileVault, support level, refusals | 0, 4 |
+| `bxos-mac plan [--size=GB] [--answers=FILE] [--json]` | The plan: partitions after, sizes, what is downloaded. Changes nothing | 0, 2, 4 |
+| `bxos-mac download [--channel=NAME] [--json]` | Fetches and verifies the catalog, engine and image into the cache | 0, 4, 6 |
+| `bxos-mac install --size=GB [--answers=FILE] --yes [--json]` | Runs the plan. Needs root (the app's helper, or sudo) | 0, 2, 4, 6 |
+| `bxos-mac status [--json]` | Installed BxOS volumes found on this Mac, the step a half-done install stopped at | 0 |
+| `bxos-mac remove --volume=NAME --confirm="remove bxos" --yes [--json]` | Removes a BxOS install and gives the space back to macOS (section 8) | 0, 2, 4, 6 |
+| `bxos-mac log [--json]` | The last install's log | 0 |
+
+Exits are BxOS's (section 3 of COMMAND-CONTRACT): 0 done, 2 bad input or no `--yes` (the plan is printed), 4 a refused precondition (named), 6 a step failed (named, with what was already changed). `--json` gives `{ ok, data, error }` as every bxos command.
+
+Install steps, each written to a journal before and after (section 8): `check, download, verify, shrink, stub, partition, image, answers, recovery-handoff`.
+
+### 6.3 The answers file for a Mac (v1)
+
+The ISO installer's answers, minus what macOS decides (disk, partitions), plus the escrow and policy pieces. No secrets: the ESP is not encrypted.
+
+```json
+{
+  "v": 1,
+  "account": { "full_name": "Sam Demo", "username": "sam" },
+  "locale": { "language": "en_US.UTF-8", "keyboard": "us", "timezone": "America/Chicago" },
+  "hostname": "bxos-mac",
+  "encryption": { "enabled": true, "recovery_key": true },
+  "extras": { "security_profile": "office", "local_ai": null },
+  "policy_url": "https://it.example.com/bxos/policy.json",
+  "channel": "stable"
+}
+```
+
+- Passwords are never in it: the person sets them at first boot (they are at the Mac anyway for Recovery).
+- `policy_url` is fetched at first boot over https; the policy can carry the escrow settings (section 7).
+- `encryption.enabled` defaults to true.
+
+## 7. First boot on the Mac (bx-os)
+
+`bxos first-boot` gains a Mac path when `/boot/bxos/answers.json` exists or the platform is `apple-silicon`:
+
+1. Grow the root to the partition.
+2. The first-boot screen asks only what the answers left out, then the account password and the disk passphrase (twice).
+3. **Encrypt in place.** `bxos security disk encrypt --yes` becomes real here: `cryptsetup reencrypt --encrypt --type luks2` on the root at the next boot from the initramfs (sd-encrypt), with the passphrase in a root-only tmpfs file. A journal records only the phase, never a key, so a power cut resumes.
+4. **Recovery key.** `systemd-cryptenroll --recovery-key`, shown as text and a QR code (the same code as `installer recovery-key --qr`, moved to `security disk recovery-key [--qr=FILE]`). The screen will not go on until the person ticks "I saved it".
+5. **Escrow (only when the policy asks).** Policy key `escrow: { url, required }`. bxos POSTs `{ hostname, machine_id, luks_uuid, recovery_key, enrolled_at }` over https to `url`. Authentication is open (section 10). With `required: true`, a failed escrow keeps the screen on "try again" and never goes on silently. The key is never logged.
+6. **Policy and compliance.** `security policy apply URL --yes` from `policy_url`, then `security compliance report`, saved to `/var/lib/bxos/compliance/first-boot.json`. Setup then runs as on every BxOS.
+
+Spike (MAC-1): in-place LUKS2 reencrypt from the initramfs on btrfs (time on a 20 GB root, resume after power cut), in a QEMU aarch64 VM first.
+
+## 8. Safety, journal, removal (borrowed approaches, our code)
+
+- **Plan digest.** The plan is bound to a digest of the disk layout; `install` re-reads the disk and refuses (4) if it changed.
+- **Journal.** `/var/db/bxos-mac/journal.jsonl`, root-only: one line before and after each step. A half-done step is never retried by itself: `status` names it and `install` refuses until the person runs `remove` or a future `repair`.
+- **Logs.** `~/Library/Logs/BxOS Installer/`, no secrets, a "Copy details" button. No telemetry.
+- **Removal.** Only volumes `status` recognises as BxOS (our marker file on the ESP plus the journal). Order: the stub container first, then the ESP and root by GUID, then the space back to macOS. The person types `remove bxos`.
+
+## 9. Macs supported
+
+From the signed catalog only; the app has no list of its own.
+
+| Chip | Support |
+|---|---|
+| M1, M1 Pro, Max, Ultra | full |
+| M2, M2 Pro, Max, Ultra | full |
+| M3 and newer | refused until Asahi supports them; the Try app is offered instead |
+
+Asahi's own device list decides "full". To check before release: Asahi's current status for each board.
+
+## 10. Open questions for the owner
+
+1. **Escrow authentication.** (a) a per-company token in the policy, sent as a bearer token; (b) the Mac's own key pair, registered by IT; (c) only the QR code for now, escrow later. Recommendation: (a) now, (b) later.
+2. **Answers delivery by MDM.** The `.pkg` puts `answers.json` and the app in place; a person still does the Recovery step. Good enough for v1?
+3. **Signing.** Does Ortus have an Apple Developer ID (needed for a notarized app and `.pkg`)? The terminal installer works without it.
+4. **App stack.** Tauri (like the Try app) with a small root helper, or native Swift. Recommendation: Tauri, to share code with the Try app.
+5. **Repo license.** bx-os's license, or another?
+6. **Branch.** The repo is empty: may I create `development` with this contract as the first commit, then work by PRs as usual?
+
+## 11. Tasks
+
+| Id | Task | Repo |
+|---|---|---|
+| MAC-0 | This contract, reviewed | installer-mac |
+| MAC-1 | Spike then factory target `apple`: Limine under U-Boot, layout, in-place encryption, image checks | bx-os |
+| MAC-2 | `bootstrap.sh`, signed catalog, S3 publish | installer-mac, bx-os CI |
+| MAC-3 | `bxos-mac` and the app: check, plan, download, install, Recovery screens | installer-mac |
+| MAC-4 | Mac first boot, recovery key QR, escrow, policy and compliance | bx-os |
+| MAC-5 | Removal, `.pkg` for MDM, signing, CI, a real M1/M2 test record | both |
