@@ -188,7 +188,7 @@ Nothing is open.
 | Id | Task | Repo |
 |---|---|---|
 | MAC-0 | This contract, reviewed | installer-mac |
-| MAC-1 | Spike then factory `EDITION=mac`: Limine under U-Boot, layout, in-place encryption, image checks | bx-os |
+| MAC-1 | Spike (done), then factory `EDITION=mac`: a full install, Limine under U-Boot, layout, the package for Asahi's engine, image checks. Encryption is MAC-4 | bx-os |
 | MAC-2 | `bootstrap.sh`, signed catalog, S3 publish | installer-mac, bx-os CI |
 | MAC-3 | `bxos-mac` and the app: check, plan, download, install, Recovery screens | installer-mac |
 | MAC-4 | Mac first boot, recovery key QR, policy and compliance (escrow later) | bx-os |
