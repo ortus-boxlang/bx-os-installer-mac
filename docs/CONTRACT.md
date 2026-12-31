@@ -29,7 +29,7 @@ Omarchy's installer (MIT) was studied for ideas only. We write our own code.
 
 | Repo | Adds |
 |---|---|
-| bx-os | factory target `apple` (section 4), Mac first boot (section 7), `security disk encrypt` made real, `security disk recovery-key`, docs, CI image build |
+| bx-os | factory `EDITION=mac` (section 4), Mac first boot (section 7), `security disk encrypt` made real, `security disk recovery-key`, docs, CI image build |
 | bx-os-installer-mac | `bootstrap.sh` (the one-liner), the pinned engine and its lock file, `bxos-mac` (command line), the app, the `.pkg` for MDM, signing and notarization, release |
 
 ## 4. The disk image (bx-os, factory `TARGET=image EDITION=mac`)
@@ -188,7 +188,7 @@ Nothing is open.
 | Id | Task | Repo |
 |---|---|---|
 | MAC-0 | This contract, reviewed | installer-mac |
-| MAC-1 | Spike then factory target `apple`: Limine under U-Boot, layout, in-place encryption, image checks | bx-os |
+| MAC-1 | Spike (done), then factory `EDITION=mac`: a full install, Limine under U-Boot, layout, the package for Asahi's engine, image checks. Encryption is MAC-4 | bx-os |
 | MAC-2 | `bootstrap.sh`, signed catalog, S3 publish | installer-mac, bx-os CI |
 | MAC-3 | `bxos-mac` and the app: check, plan, download, install, Recovery screens | installer-mac |
 | MAC-4 | Mac first boot, recovery key QR, policy and compliance (escrow later) | bx-os |
