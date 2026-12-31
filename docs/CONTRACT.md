@@ -109,8 +109,8 @@ curl -fsSL https://bxos.ai/mac | sh -s -- [--channel=stable|snapshot] [--answers
 Exits as section 6.2: 0 done, 2 bad input, 4 a refused precondition (named), 6 a step failed (named).
 
 1. Refuses (4): not macOS, not arm64, booted from an external disk, a macOS older than Asahi's engine accepts.
-2. Downloads `CHANNEL/catalog.json` and its `.sig`, checks the signature with macOS's own `openssl` and the sequence (section 5).
-3. Downloads the engine and checks its sha256 against the pinned value and the catalog.
+2. Downloads the engine and checks its sha256 against the value pinned in `bootstrap.sh`.
+3. Downloads `CHANNEL/catalog.json` and its `.sig`, checks the signature with the engine's bundled OpenSSL (macOS's own cannot, see the spike below) and the sequence (section 5), and checks that the catalog names the same engine.
 4. Downloads the whole zip into `~/Library/Caches/BxOS Installer/` (a stopped download resumes) and checks its size and sha256. The engine is never given a URL: it streams the zip with no checksum.
 5. Writes `installer_data.json` with `package` set to the file name, puts the zip in `os/` next to it, and runs the engine (`sudo ./install.sh`) from that folder with `REPO_BASE` set to it (the engine opens `REPO_BASE/os/PACKAGE` from disk; checked in `src/osinstall.py`). Asahi's statistics report stays off (no `REPORT`).
 6. After the engine finishes, finds the new ESP by its FAT serial (the `volume_id` of `installer_data.json`, read from each FAT partition's boot sector), mounts it and writes `bxos/answers.json` when `--answers` was given.
@@ -118,10 +118,11 @@ Exits as section 6.2: 0 done, 2 bad input, 4 a refused precondition (named), 6 a
 
 `--dry-run` stops after step 3 and prints the plan (Mac, channel, image version and size). Asahi's engine stays interactive in the terminal here. This is MAC-2, the first release.
 
-Spike (M2-1), 2026-12-31, on a GitHub macOS 15.8 arm64 runner (`spike/probe.sh`):
-- Proven: `curl -C -` resumes the engine download and the sha256 matches the pin; the engine's Python runs; `plutil` reads JSON (no `jq` on stock macOS); a FAT32 partition made with a known serial mounts and takes `bxos/answers.json`.
-- `diskutil info` does not show a FAT serial, so step 6 reads the serial from each FAT partition's boot sector (offset 67, 4 bytes, little endian), which the probe proved.
-- Homebrew's OpenSSL 1.1.1 on the runner cannot check Ed25519 (`-rawin` unknown, plain verify refused). Still to run: macOS's own `/usr/bin/openssl`, and the fallback through the engine's bundled OpenSSL 3 `libcrypto` from its Python (passes on Linux with OpenSSL 3). GitHub had no macOS arm64 runner free for the second run.
+Spike (M2-1), 2026-12-31, on a GitHub macOS 15.8 arm64 runner with stock tools only (`spike/probe.sh`):
+- **Signature:** macOS ships LibreSSL 3.3.6 as `/usr/bin/openssl`; it cannot load an Ed25519 public key, so it cannot check the catalog. `bootstrap.sh` therefore checks the signature with the engine's own Python and its bundled OpenSSL 3 `libcrypto` (through `ctypes`, about 20 lines): proven to accept the signed catalog and refuse a changed one. The engine is checked by its pinned sha256 (`/usr/bin/shasum`) before it is trusted to check anything.
+- **Downloads:** `curl -C -` resumes the engine download and the sha256 matches the pin.
+- **JSON:** stock macOS has no `jq`; `plutil -extract` reads `installer_data.json`.
+- **The ESP:** `diskutil info` does not show a FAT serial. Step 6 reads it from each FAT partition's boot sector (offset 67, 4 bytes, little endian), proven. macOS derives a FAT volume's `VolumeUUID` from its serial (the same serial on two disks gave the same UUID), so the serial is also a stable handle after mounting. The ESP mounts and takes `bxos/answers.json`.
 
 ### 6.2 `bxos-mac` (ships inside the app, also for scripts and MDM)
 
