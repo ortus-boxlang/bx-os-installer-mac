@@ -29,7 +29,7 @@ Omarchy's installer (MIT) was studied for ideas only. We write our own code.
 
 | Repo | Adds |
 |---|---|
-| bx-os | factory target `apple` (section 4), Mac first boot (section 7), `security disk encrypt` made real, `security disk recovery-key`, docs, CI image build |
+| bx-os | factory `EDITION=mac` (section 4, bx-os COMMAND-CONTRACT 13.98), Mac first boot (section 7), `security disk encrypt` made real, `security disk recovery-key`, docs, CI image build |
 | bx-os-installer-mac | `bootstrap.sh` (the one-liner), the pinned engine and its lock file, `bxos-mac` (command line), the app, the `.pkg` for MDM, signing and notarization, release |
 
 ## 4. The disk image (bx-os, factory `TARGET=image EDITION=mac`)
@@ -37,7 +37,7 @@ Omarchy's installer (MIT) was studied for ideas only. We write our own code.
 - **Base:** Arch Linux ARM plus the Asahi Alarm repository, our `[bxos]` repository first. Kernel `linux-asahi`, boot chain m1n1 stage 2, then U-Boot, then **Limine** (as on every other BxOS). Asahi Alarm's own image uses GRUB; BxOS drops it.
 - **Packages:** from Asahi Alarm `linux-asahi`, `m1n1`, `uboot-asahi`, `asahi-fwextract`, `speakersafetyd`, `asahi-audio`, `alsa-ucm-conf-asahi`, `asahi-alarm-keyring`, `asahi-meta` (it does not pull GRUB). From Arch Linux ARM `mesa`, `vulkan-asahi`, `limine`, `cryptsetup`, `btrfs-progs`, `snapper`. Exact versions are pinned per release in `PACKAGES`.
 - **Limine on U-Boot:** Limine reads only FAT, so the kernels and initramfs live on the ESP. U-Boot keeps no EFI variables, so Limine sits only at the removable path `EFI/BOOT/BOOTAA64.EFI`, with no boot entries. A pacman hook copies `BOOTAA64.EFI` from the `limine` package to the ESP on every update. `limine.conf` sets no `dtb_path`: U-Boot hands Limine the device tree. `update-m1n1` still rebuilds `m1n1/boot.bin` (m1n1, the kernel's device trees, U-Boot) after kernel updates. The initramfs keeps the `asahi` mkinitcpio hook.
-- **Layout:** ESP (FAT32, 1 GiB, our kernels, initramfs and snapshot entries, mounted at `/boot`, not `/boot/efi` as Asahi Alarm does), root btrfs with `@ @home @log @pkg @snapshots`, grown to the chosen size at first boot. Same layout as the Try image and the ISO installer.
+- **Layout:** ESP (FAT32, 4 GiB, our kernels, initramfs and snapshot entries, mounted at `/boot`, not `/boot/efi` as Asahi Alarm does), root btrfs with `@ @home @log @pkg @snapshots`, grown to the chosen size at first boot. Same layout as the Try image and the ISO installer.
 - **Shipped plain.** Encryption happens at first boot (section 7), because a prebuilt image cannot hold a per-Mac key.
 - **The package for Asahi's engine:** a zip with `esp/` (a tree) and `root.img`, plus an `installer_data.json` entry:
 
@@ -52,7 +52,7 @@ Omarchy's installer (MIT) was studied for ideas only. We write our own code.
     "icon": "bxos.icns",
     "supported_fw": ["13.5", "..."],
     "partitions": [
-      { "name": "EFI", "type": "EFI", "format": "fat", "size": "1073741824B", "volume_id": "0x...", "copy_firmware": true, "copy_installer_data": true, "source": "esp" },
+      { "name": "EFI", "type": "EFI", "format": "fat", "size": "4294967296B", "volume_id": "0x...", "copy_firmware": true, "copy_installer_data": true, "source": "esp" },
       { "name": "Root", "type": "Linux", "size": "21474836480B", "expand": true, "image": "root.img" }
     ]
   }]
@@ -188,7 +188,7 @@ Nothing is open.
 | Id | Task | Repo |
 |---|---|---|
 | MAC-0 | This contract, reviewed | installer-mac |
-| MAC-1 | Spike then factory target `apple`: Limine under U-Boot, layout, in-place encryption, image checks | bx-os |
+| MAC-1 | Spike then factory `EDITION=mac`: Limine under U-Boot, layout, in-place encryption, image checks | bx-os |
 | MAC-2 | `bootstrap.sh`, signed catalog, S3 publish | installer-mac, bx-os CI |
 | MAC-3 | `bxos-mac` and the app: check, plan, download, install, Recovery screens | installer-mac |
 | MAC-4 | Mac first boot, recovery key QR, policy and compliance (escrow later) | bx-os |
