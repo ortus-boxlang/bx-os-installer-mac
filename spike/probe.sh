@@ -21,6 +21,8 @@ cleanup() {
 probe system ok "$(sw_vers -productVersion) $(uname -m) arm64=$(sysctl -n hw.optional.arm64 2>/dev/null)"
 root_internal="$(diskutil info -plist / | plutil -extract Internal raw - 2>/dev/null)"
 probe boot-disk-internal ok "Internal=$root_internal"
+# stock tools only: the runner image puts Homebrew first in PATH, a person's Mac may not have it
+PATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH
 for tool in openssl shasum curl plutil diskutil hdiutil newfs_msdos caffeinate; do
 	if command -v "$tool" >/dev/null 2>&1; then probe "tool-$tool" ok "$(command -v "$tool")"; else probe "tool-$tool" no "missing"; fi
 done
@@ -55,6 +57,30 @@ if [ "$part" = 1048576 ] && [ "$got" = "$want" ]; then probe curl-resume ok "res
 mkdir -p "$work/engine" && tar xzf "$work/engine.tar.gz" -C "$work/engine" 2>/dev/null
 py="$work/engine/Frameworks/Python.framework/Versions/3.13/bin/python3.13"
 if [ -x "$py" ] && DYLD_FRAMEWORK_PATH="$work/engine/Frameworks" "$py" -c 'import ssl, zipfile, json' 2>"$work/p.out"; then probe engine-python ok "imports ssl, zipfile, json"; else probe engine-python no "$(head -2 "$work/p.out" | tr '\n' ' ')"; fi
+# the fallback when macOS's openssl cannot check Ed25519: the engine's own Python and its bundled OpenSSL 3 libcrypto, through ctypes
+cat >"$work/ed.py" <<'PY'
+import ctypes, sys
+lib = ctypes.CDLL(sys.argv[1])
+lib.BIO_new_mem_buf.restype = ctypes.c_void_p
+lib.PEM_read_bio_PUBKEY.restype = ctypes.c_void_p
+lib.PEM_read_bio_PUBKEY.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+lib.EVP_MD_CTX_new.restype = ctypes.c_void_p
+lib.EVP_DigestVerifyInit.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+lib.EVP_DigestVerify.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t]
+pem = open(sys.argv[2], "rb").read()
+def check(msg_path):
+	bio = lib.BIO_new_mem_buf(pem, len(pem))
+	key = lib.PEM_read_bio_PUBKEY(bio, None, None, None)
+	ctx = lib.EVP_MD_CTX_new()
+	if not key or lib.EVP_DigestVerifyInit(ctx, None, None, None, key) != 1:
+		return "init-failed"
+	sig = open(sys.argv[3], "rb").read(); msg = open(msg_path, "rb").read()
+	return "valid" if lib.EVP_DigestVerify(ctx, sig, len(sig), msg, len(msg)) == 1 else "invalid"
+print(check(sys.argv[4]), check(sys.argv[5]))
+PY
+lc="$work/engine/Frameworks/Python.framework/Versions/3.13/lib/libcrypto.3.dylib"
+out="$(DYLD_FRAMEWORK_PATH="$work/engine/Frameworks" "$py" "$work/ed.py" "$lc" "$fx/test.pub" "$fx/catalog.json.sig" "$fx/catalog.json" "$fx/tampered.json" 2>&1)"
+[ "$out" = "valid invalid" ] && probe ed25519-engine-libcrypto ok "good catalog valid, changed catalog invalid" || probe ed25519-engine-libcrypto no "$out"
 printf '{"os_list":[{"name":"BxOS","partitions":[{"name":"EFI","volume_id":"0x2E5B1C47"}]}]}' >"$work/installer_data.json"
 vid="$(plutil -extract os_list.0.partitions.0.volume_id raw "$work/installer_data.json" 2>&1)"
 [ "$vid" = 0x2E5B1C47 ] && probe plutil-json ok "volume_id=$vid" || probe plutil-json no "$vid"
@@ -65,7 +91,7 @@ dev="$(hdiutil attach -nomount "$work/disk.dmg" 2>/dev/null | awk 'NR==1 {print 
 part="$(diskutil list -plist "$dev" | plutil -extract AllDisksAndPartitions.0.Partitions.0.DeviceIdentifier raw - 2>/dev/null)"
 if [ -n "$part" ]; then
 	newfs_msdos -F 32 -I 0x2E5B1C47 -v BXOSESP "/dev/r$part" >/dev/null 2>"$work/n.out" || probe esp-newfs no "$(head -1 "$work/n.out")"
-	diskutil info -plist "$part" >"$work/info.plist"
+	diskutil mount "$part" >/dev/null 2>&1; diskutil info -plist "$part" >"$work/info.plist"; diskutil unmount "$part" >/dev/null 2>&1
 	probe esp-info ok "$(plutil -convert json -o - "$work/info.plist" | tr ',' '\n' | grep -E '"(VolumeUUID|DiskUUID|VolumeName|FilesystemType|Content)"' | tr '\n' ' ')"
 	# the serial as macOS shows it: FAT volumes have no real UUID, so find where 2E5B1C47 appears
 	if plutil -convert json -o - "$work/info.plist" | grep -qi '2E5B1C47\|2E5B-1C47'; then probe esp-serial-visible ok "diskutil info shows the serial"; else probe esp-serial-visible no "the serial is not in diskutil info"; fi
@@ -79,6 +105,17 @@ if [ -n "$part" ]; then
 	else
 		probe esp-write no "diskutil mount failed"
 	fi
+	uuid1="$(plutil -extract VolumeUUID raw "$work/info.plist" 2>/dev/null)"
+	# the same serial on a second, fresh disk: if macOS derives VolumeUUID from the serial, both match and bootstrap.sh can search by it
+	hdiutil detach "$dev" -force >/dev/null 2>&1
+	hdiutil create -size 64m -layout GPTSPUD -fs MS-DOS -volname OTHER "$work/disk2" >/dev/null 2>&1
+	dev="$(hdiutil attach -nomount "$work/disk2.dmg" 2>/dev/null | awk 'NR==1 {print $1}')"
+	part2="$(diskutil list -plist "$dev" | plutil -extract AllDisksAndPartitions.0.Partitions.0.DeviceIdentifier raw - 2>/dev/null)"
+	newfs_msdos -F 32 -I 0x2E5B1C47 -v BXOSESP "/dev/r$part2" >/dev/null 2>&1
+	diskutil mount "$part2" >/dev/null 2>&1
+	uuid2="$(diskutil info -plist "$part2" | plutil -extract VolumeUUID raw - 2>/dev/null)"
+	diskutil unmount "$part2" >/dev/null 2>&1
+	[ -n "$uuid1" ] && [ "$uuid1" = "$uuid2" ] && probe esp-uuid-from-serial ok "the same serial gives the same VolumeUUID $uuid1" || probe esp-uuid-from-serial no "first $uuid1, second $uuid2"
 else
 	probe esp-image no "no partition found on $dev"
 fi
