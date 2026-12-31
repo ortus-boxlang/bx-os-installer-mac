@@ -23,13 +23,13 @@ Omarchy's installer (MIT) was studied for ideas only. We write our own code.
 3. **Approve.** Install unlocks only when the download is verified and the person ticks "I have a current backup". Then the macOS admin password.
 4. **Install from macOS.** Asahi's engine shrinks APFS, makes the stub and the BxOS partitions, writes the BxOS image. Then our step: write the answers (section 6) onto the new boot partition.
 5. **Recovery (Apple's rule, cannot be skipped).** Shut down, hold the power button, choose BxOS, type the macOS password. Asahi's step sets the boot policy for the BxOS volume only; macOS keeps Full Security.
-6. **First boot of BxOS.** Set the account password and the disk passphrase. The disk is encrypted in place, the recovery key is shown as text and a QR code, and escrowed when the team policy asks (section 7). Then Setup runs, the team policy applies, and the compliance report is made.
+6. **First boot of BxOS.** Set the account password and the disk passphrase. The disk is encrypted in place, the recovery key is shown as text and a QR code, and the person stores it (section 7). Then Setup runs, the team policy applies, and the compliance report is made.
 
 ## 3. Where each part lives
 
 | Repo | Adds |
 |---|---|
-| bx-os | factory target `apple` (section 4), Mac first boot (section 7), `security disk encrypt` made real, `security disk recovery-key`, escrow, docs, CI image build |
+| bx-os | factory target `apple` (section 4), Mac first boot (section 7), `security disk encrypt` made real, `security disk recovery-key`, docs, CI image build |
 | bx-os-installer-mac | `bootstrap.sh` (the one-liner), the pinned engine and its lock file, `bxos-mac` (command line), the app, the `.pkg` for MDM, signing and notarization, release |
 
 ## 4. The disk image (bx-os, factory `TARGET=image EDITION=mac`)
@@ -112,7 +112,7 @@ Install steps, each written to a journal before and after (section 8): `check, d
 
 ### 6.3 The answers file for a Mac (v1)
 
-The ISO installer's answers, minus what macOS decides (disk, partitions), plus the escrow and policy pieces. No secrets: the ESP is not encrypted.
+The ISO installer's answers, minus what macOS decides (disk, partitions), plus the policy pieces. No secrets: the ESP is not encrypted.
 
 ```json
 {
@@ -128,7 +128,7 @@ The ISO installer's answers, minus what macOS decides (disk, partitions), plus t
 ```
 
 - Passwords are never in it: the person sets them at first boot (they are at the Mac anyway for Recovery).
-- `policy_url` is fetched at first boot over https; the policy can carry the escrow settings (section 7).
+- `policy_url` is fetched at first boot over https; automatic escrow settings come later (section 7).
 - `encryption.enabled` defaults to true.
 
 ## 7. First boot on the Mac (bx-os)
@@ -139,7 +139,7 @@ The ISO installer's answers, minus what macOS decides (disk, partitions), plus t
 2. The first-boot screen asks only what the answers left out, then the account password and the disk passphrase (twice).
 3. **Encrypt in place.** `bxos security disk encrypt --yes` becomes real here: `cryptsetup reencrypt --encrypt --type luks2` on the root at the next boot from the initramfs (sd-encrypt), with the passphrase in a root-only tmpfs file. A journal records only the phase, never a key, so a power cut resumes.
 4. **Recovery key.** `systemd-cryptenroll --recovery-key`, shown as text and a QR code (the same code as `installer recovery-key --qr`, moved to `security disk recovery-key [--qr=FILE]`). The screen will not go on until the person ticks "I saved it".
-5. **Escrow (only when the policy asks).** Policy key `escrow: { url, required }`. bxos POSTs `{ hostname, machine_id, luks_uuid, recovery_key, enrolled_at }` over https to `url`. Authentication is open (section 10). With `required: true`, a failed escrow keeps the screen on "try again" and never goes on silently. The key is never logged.
+5. **Escrow (later, not v1).** v1 only shows the key and its QR code; the screen does not go on until the person confirms they stored it. Planned shape: policy key `escrow: { url, required }`, bxos POSTs `{ hostname, machine_id, luks_uuid, recovery_key, enrolled_at }` over https to `url` with the company code from the policy. With `required: true`, a failed escrow keeps the screen on "try again". The key is never logged.
 6. **Policy and compliance.** `security policy apply URL --yes` from `policy_url`, then `security compliance report`, saved to `/var/lib/bxos/compliance/first-boot.json`. Setup then runs as on every BxOS.
 
 Spike (MAC-1): in-place LUKS2 reencrypt from the initramfs on btrfs (time on a 20 GB root, resume after power cut), in a QEMU aarch64 VM first.
@@ -174,9 +174,9 @@ Decided with the owner (2026-12-31):
 - **License:** Apache 2.0.
 - **Next:** the MAC-1 spike first.
 
-Still open:
+- **Escrow:** v1 has no automatic sending. The recovery key is shown as text and a QR code, and the person stores it (company password manager or IT). Automatic escrow comes later, with a company code in the team policy file sent with the key.
 
-1. **Escrow.** Whether a Mac sends its recovery key to the company's server by itself, and how that server knows the Mac is one of theirs. Options: (a) a company code in the team policy file, sent with the key; (b) a key per Mac that IT registers; (c) no automatic sending in v1, the person scans the QR code and stores the key. Recommendation: (c) in v1, then (a).
+Nothing is open.
 
 ## 11. Tasks
 
@@ -186,5 +186,5 @@ Still open:
 | MAC-1 | Spike then factory target `apple`: Limine under U-Boot, layout, in-place encryption, image checks | bx-os |
 | MAC-2 | `bootstrap.sh`, signed catalog, S3 publish | installer-mac, bx-os CI |
 | MAC-3 | `bxos-mac` and the app: check, plan, download, install, Recovery screens | installer-mac |
-| MAC-4 | Mac first boot, recovery key QR, escrow, policy and compliance | bx-os |
+| MAC-4 | Mac first boot, recovery key QR, policy and compliance (escrow later) | bx-os |
 | MAC-5 | Removal, `.pkg` for MDM, signing, CI, a real M1/M2 test record | both |
