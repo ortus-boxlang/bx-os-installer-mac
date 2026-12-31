@@ -1,6 +1,6 @@
 # BxOS on Apple Silicon Macs: the contract (draft for review)
 
-Status: draft, 2026-12-31. Nothing here is built. Each section ends with what is decided, what to prove in a spike, and the open questions for the owner.
+Status: reviewed 2026-12-31 (section 10 holds the decisions). Nothing here is built. Each section ends with what is decided, what to prove in a spike, and the open questions for the owner.
 
 ## 1. What we are building
 
@@ -163,14 +163,20 @@ From the signed catalog only; the app has no list of its own.
 
 Asahi's own device list decides "full". To check before release: Asahi's current status for each board.
 
-## 10. Open questions for the owner
+## 10. Decisions and open questions
 
-1. **Escrow authentication.** (a) a per-company token in the policy, sent as a bearer token; (b) the Mac's own key pair, registered by IT; (c) only the QR code for now, escrow later. Recommendation: (a) now, (b) later.
-2. **Answers delivery by MDM.** The `.pkg` puts `answers.json` and the app in place; a person still does the Recovery step. Good enough for v1?
-3. **Signing.** Does Ortus have an Apple Developer ID (needed for a notarized app and `.pkg`)? The terminal installer works without it.
-4. **App stack.** Tauri (like the Try app) with a small root helper, or native Swift. Recommendation: Tauri, to share code with the Try app.
-5. **Repo license.** bx-os's license, or another?
-6. **Branch.** The repo is empty: may I create `development` with this contract as the first commit, then work by PRs as usual?
+Decided with the owner (2026-12-31):
+
+- **Base:** Asahi's packages and Asahi's installer, pinned (option A). No kernel of our own.
+- **MDM:** yes for v1. A signed `.pkg` puts the app and `answers.json` on the Mac; a person still does the Recovery step.
+- **Signing:** Ortus has an Apple Developer ID. Build signing and notarization as steps that run only when the secrets are set (hooks); the keys are added later.
+- **App:** Tauri, sharing code with the Try app, plus a small root helper.
+- **License:** Apache 2.0.
+- **Next:** the MAC-1 spike first.
+
+Still open:
+
+1. **Escrow.** Whether a Mac sends its recovery key to the company's server by itself, and how that server knows the Mac is one of theirs. Options: (a) a company code in the team policy file, sent with the key; (b) a key per Mac that IT registers; (c) no automatic sending in v1, the person scans the QR code and stores the key. Recommendation: (c) in v1, then (a).
 
 ## 11. Tasks
 
