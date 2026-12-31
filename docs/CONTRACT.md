@@ -1,4 +1,4 @@
-# BxOS on Apple Silicon Macs: the contract (draft for review)
+# BxOS on Apple Silicon Macs: the contract
 
 Status: reviewed 2026-12-31 (section 10 holds the decisions). Nothing here is built. Each section ends with what is decided, what to prove in a spike, and the open questions for the owner.
 
@@ -34,8 +34,10 @@ Omarchy's installer (MIT) was studied for ideas only. We write our own code.
 
 ## 4. The disk image (bx-os, factory `TARGET=image EDITION=mac`)
 
-- **Base:** Arch Linux ARM plus the Asahi Alarm repository, our `[bxos]` repository first. Kernel `linux-asahi`, boot chain m1n1 stage 2, then U-Boot, then **Limine** (as on every other BxOS). If Limine under U-Boot fails the spike, GRUB (what Asahi Alarm ships) is the fallback.
-- **Layout:** ESP (FAT32, 1 GiB, our kernels and snapshot entries, mounted at `/boot`), root btrfs with `@ @home @log @pkg @snapshots`, grown to the chosen size at first boot. Same layout as the Try image and the ISO installer.
+- **Base:** Arch Linux ARM plus the Asahi Alarm repository, our `[bxos]` repository first. Kernel `linux-asahi`, boot chain m1n1 stage 2, then U-Boot, then **Limine** (as on every other BxOS). Asahi Alarm's own image uses GRUB; BxOS drops it.
+- **Packages:** from Asahi Alarm `linux-asahi`, `m1n1`, `uboot-asahi`, `asahi-fwextract`, `speakersafetyd`, `asahi-audio`, `alsa-ucm-conf-asahi`, `asahi-alarm-keyring`, `asahi-meta` (it does not pull GRUB). From Arch Linux ARM `mesa`, `vulkan-asahi`, `limine`, `cryptsetup`, `btrfs-progs`, `snapper`. Exact versions are pinned per release in `PACKAGES`.
+- **Limine on U-Boot:** Limine reads only FAT, so the kernels and initramfs live on the ESP. U-Boot keeps no EFI variables, so Limine sits only at the removable path `EFI/BOOT/BOOTAA64.EFI`, with no boot entries. A pacman hook copies `BOOTAA64.EFI` from the `limine` package to the ESP on every update. `limine.conf` sets no `dtb_path`: U-Boot hands Limine the device tree. `update-m1n1` still rebuilds `m1n1/boot.bin` (m1n1, the kernel's device trees, U-Boot) after kernel updates. The initramfs keeps the `asahi` mkinitcpio hook.
+- **Layout:** ESP (FAT32, 1 GiB, our kernels, initramfs and snapshot entries, mounted at `/boot`, not `/boot/efi` as Asahi Alarm does), root btrfs with `@ @home @log @pkg @snapshots`, grown to the chosen size at first boot. Same layout as the Try image and the ISO installer.
 - **Shipped plain.** Encryption happens at first boot (section 7), because a prebuilt image cannot hold a per-Mac key.
 - **The package for Asahi's engine:** a zip with `esp/` (a tree) and `root.img`, plus an `installer_data.json` entry:
 
@@ -60,7 +62,7 @@ Omarchy's installer (MIT) was studied for ideas only. We write our own code.
 - **Image record** next to the zip, as the Try image has: `IMAGE` (sha256 of each member), `PACKAGES` (name, version, repository), `BUILD` (commit, date, channel). The same identity goes into `/usr/share/bxos/image.json` in the image.
 - **Checks before release (the build fails on any):** no secrets or lab keys; no `get-task-allow`-style debug leftovers; the kernel and m1n1 in the image match their packages; first boot rehearsed with no network.
 
-Spike (MAC-1): Limine under U-Boot on Asahi; the root image size; `supported_fw` values; whether `/boot` on the ESP works with the m1n1 stage 2 Asahi installs there.
+Spike (MAC-1), 2026-12-31: package names and versions proven from the repositories; U-Boot then Limine then Linux proven in QEMU (`virt`, U-Boot for qemu_arm64, Limine 12.12, boots in 8 s). Still to prove on a real M1/M2: Limine on Asahi's U-Boot with the Apple device tree and `linux-asahi`; the root image size; `supported_fw` values.
 
 ## 5. Releases and the signed catalog
 
@@ -135,14 +137,17 @@ The ISO installer's answers, minus what macOS decides (disk, partitions), plus t
 
 `bxos first-boot` gains a Mac path when `/boot/bxos/answers.json` exists or the platform is `apple-silicon`:
 
-1. Grow the root to the partition.
+1. Grow the root btrfs to the partition, leaving the last 32 MiB free for the LUKS2 header.
 2. The first-boot screen asks only what the answers left out, then the account password and the disk passphrase (twice).
-3. **Encrypt in place.** `bxos security disk encrypt --yes` becomes real here: `cryptsetup reencrypt --encrypt --type luks2` on the root at the next boot from the initramfs (sd-encrypt), with the passphrase in a root-only tmpfs file. A journal records only the phase, never a key, so a power cut resumes.
-4. **Recovery key.** `systemd-cryptenroll --recovery-key`, shown as text and a QR code (the same code as `installer recovery-key --qr`, moved to `security disk recovery-key [--qr=FILE]`). The screen will not go on until the person ticks "I saved it".
+3. **Encrypt in place.** `bxos security disk encrypt --yes` becomes real here, in two steps:
+   - At the next boot, the initramfs runs `cryptsetup reencrypt --encrypt --type luks2 --reduce-device-size 32M --init-only` (seconds), then opens the root and boots on it. Before that reboot, bxos adds `sd-encrypt` to the initramfs and the `rd.luks` line to `limine.conf`.
+   - A systemd service runs `cryptsetup reencrypt --resume-only` while the person works. It is safe to run again: after a crash or power cut it picks up where it stopped.
+   - The passphrase is in a root-only (0600) tmpfs file, removed when encryption starts. A journal records only the phase, never a key.
+4. **Recovery key.** `systemd-cryptenroll --recovery-key`; bxos reads the key from its output and shows it as text and our own QR code (the same code as `installer recovery-key --qr`, moved to `security disk recovery-key [--qr=FILE]`). The screen will not go on until the person ticks "I saved it".
 5. **Escrow (later, not v1).** v1 only shows the key and its QR code; the screen does not go on until the person confirms they stored it. Planned shape: policy key `escrow: { url, required }`, bxos POSTs `{ hostname, machine_id, luks_uuid, recovery_key, enrolled_at }` over https to `url` with the company code from the policy. With `required: true`, a failed escrow keeps the screen on "try again". The key is never logged.
 6. **Policy and compliance.** `security policy apply URL --yes` from `policy_url`, then `security compliance report`, saved to `/var/lib/bxos/compliance/first-boot.json`. Setup then runs as on every BxOS.
 
-Spike (MAC-1): in-place LUKS2 reencrypt from the initramfs on btrfs (time on a 20 GB root, resume after power cut), in a QEMU aarch64 VM first.
+Spike (MAC-1), 2026-12-31, in a QEMU aarch64 VM (cryptsetup 2.8.9, systemd 263, 4 GiB btrfs, 4971 files): offline encryption finished with all data intact; killed mid-way, `--resume-only` finished it with all data intact; `--init-only` then online `--resume-only` worked while files were written; the recovery key unlocks. Still to prove on a real M1/M2: time on the internal disk, resume after a real power cut, the init-only step from the initramfs.
 
 ## 8. Safety, journal, removal (borrowed approaches, our code)
 
