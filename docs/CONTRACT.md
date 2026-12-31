@@ -48,7 +48,7 @@ Omarchy's installer (MIT) was studied for ideas only. We write our own code.
     "default_os_name": "BxOS",
     "boot_object": "m1n1.bin",
     "next_object": "m1n1/boot.bin",
-    "package": "bxos-mac-CHANNEL-VERSION.zip",
+    "package": "bxos-mac-VERSION.zip",
     "icon": "bxos.icns",
     "supported_fw": ["13.5", "..."],
     "partitions": [
@@ -66,35 +66,59 @@ Spike (MAC-1), 2026-12-31: package names and versions proven from the repositori
 
 ## 5. Releases and the signed catalog
 
-- **Where:** our S3 bucket, `bxos/mac/{snapshot,stable}/`, served at `https://downloads.../bxos/mac/` (the host the ISO and Try images already use).
-- **Catalog:** `catalog.json` plus `catalog.json.sig` (Ed25519). The public key is built into `bootstrap.sh` and the app; the private key is only a CI secret.
+- **Where:** the BxOS bucket, `https://downloads.ortussolutions.com/ortussolutions/bxos/mac/` (the host the ISO and Try images already use):
+
+| Path | Holds | Written by |
+|---|---|---|
+| `VERSION/` | `bxos-mac-VERSION.zip`, `installer_data.json`, `IMAGE`, `PACKAGES`, `BUILD` | bx-os CI, once per image |
+| `engine/installer-vX.Y.Z.tar.gz` | Asahi's engine, copied from `cdn.asahilinux.org` after its sha256 matched the lock file | bx-os CI |
+| `stable/` and `snapshot/` | `catalog.json` and `catalog.json.sig` | bx-os CI, signed |
+| `bootstrap.sh` | the terminal installer (section 6.1) | installer-mac release |
+
+- **Channels:** `stable` (a release from `main`, the default) and `snapshot` (from `development`), the same names as the rest of BxOS.
+- **Signature:** Ed25519, with the BxOS release key: the private key is the GitHub secret `BXOS_SIGNING_KEY`, the public key is bx-os `src/resources/keys/release.pub`, the one `install.sh` and `bxos update` already check. `bootstrap.sh` and the app carry the public key. A catalog without a valid signature is refused; there is no unsigned mode.
+- **Catalog:**
 
 ```json
 {
   "v": 1, "channel": "stable", "sequence": 42, "published": "2027-01-15T10:00:00Z",
-  "engine": { "version": "0.9.2", "url": "...", "sha256": "..." },
-  "image": { "version": "1.1.0", "installer_data": "...", "package": "...", "sha256": "...", "bytes": 0 },
+  "engine": { "version": "0.9.2", "url": ".../bxos/mac/engine/installer-v0.9.2.tar.gz", "sha256": "...", "bytes": 0 },
+  "image": { "version": "1.1.0", "installer_data": ".../bxos/mac/1.1.0/installer_data.json", "package": ".../bxos/mac/1.1.0/bxos-mac-1.1.0.zip", "sha256": "...", "bytes": 0 },
   "models": [ { "board": "j293ap", "name": "MacBook Pro (13-inch, M1, 2020)", "chip": "t8103", "support": "full" } ],
   "minimum_app": "1.0.0"
 }
 ```
 
-- `sequence` only goes up: the app keeps the highest one seen per channel and refuses an older catalog (no rollback attacks).
+- `sequence` only goes up per channel (CI reads the published catalog and adds 1). `bootstrap.sh` and the app keep the highest one seen per channel in `~/Library/Application Support/BxOS Installer/sequence.json` and refuse an older catalog (no rollback attacks).
+- `models` comes from bx-os `try/factory/mac-models.json`, kept by hand from Asahi's device list.
+- The engine is pinned twice: its sha256 is written into `bootstrap.sh` and must equal the catalog's, so a signed catalog alone cannot change the engine.
 - Every download is checked by size and sha256 before use; a failed check deletes the file.
-- Channels: `stable` (default) and `snapshot`, as BxOS elsewhere.
 
 ## 6. The terminal installer and `bxos-mac`
 
 ### 6.1 `curl -fsSL https://bxos.ai/mac | sh`
 
-`bootstrap.sh` (POSIX sh, runs on stock macOS):
-1. Refuses: not macOS, not arm64, booted from an external disk.
-2. Downloads and verifies the catalog (signature, sequence), then the pinned engine (sha256).
-3. Writes a local `installer_data.json` from the catalog and runs Asahi's engine with `INSTALLER_DATA` and `REPO_BASE` pointing at it and at our S3 (Asahi's engine supports these settings; checked in `src/main.py`).
-4. After the engine finishes, mounts the new ESP and writes `bxos/answers.json` when answers were given (`BXOS_ANSWERS=FILE`).
-5. Prints the Recovery steps.
+`https://bxos.ai/mac` is a three-line script on the website that downloads `bxos/mac/bootstrap.sh` from S3 and runs it with the arguments given, so a fix to `bootstrap.sh` needs no website release.
 
-This is MAC-2, the first release. Asahi's engine stays interactive in the terminal here.
+`bootstrap.sh` (POSIX sh, runs on stock macOS, no Homebrew):
+
+```
+curl -fsSL https://bxos.ai/mac | sh -s -- [--channel=stable|snapshot] [--answers=FILE] [--dry-run]
+```
+
+Exits as section 6.2: 0 done, 2 bad input, 4 a refused precondition (named), 6 a step failed (named).
+
+1. Refuses (4): not macOS, not arm64, booted from an external disk, a macOS older than Asahi's engine accepts.
+2. Downloads `CHANNEL/catalog.json` and its `.sig`, checks the signature with macOS's own `openssl` and the sequence (section 5).
+3. Downloads the engine and checks its sha256 against the pinned value and the catalog.
+4. Downloads the whole zip into `~/Library/Caches/BxOS Installer/` (a stopped download resumes) and checks its size and sha256. The engine is never given a URL: it streams the zip with no checksum.
+5. Writes `installer_data.json` with `package` set to the file name, puts the zip in `os/` next to it, and runs the engine (`sudo ./install.sh`) from that folder with `REPO_BASE` set to it (the engine opens `REPO_BASE/os/PACKAGE` from disk; checked in `src/osinstall.py`). Asahi's statistics report stays off (no `REPORT`).
+6. After the engine finishes, finds the new ESP by its FAT serial (the `volume_id` of `installer_data.json`), mounts it and writes `bxos/answers.json` when `--answers` was given.
+7. Prints the Recovery steps.
+
+`--dry-run` stops after step 3 and prints the plan (Mac, channel, image version and size). Asahi's engine stays interactive in the terminal here. This is MAC-2, the first release.
+
+To prove in the M2-1 spike, on a macOS arm64 CI runner: Ed25519 checks with macOS's `openssl` (LibreSSL), resumed downloads with `curl -C -`, and finding and mounting a FAT partition by its serial with `diskutil`.
 
 ### 6.2 `bxos-mac` (ships inside the app, also for scripts and MDM)
 
@@ -179,6 +203,7 @@ Decided with the owner (2026-12-31):
 - **License:** Apache 2.0.
 - **Next:** the MAC-1 spike first.
 
+- **Channels and key (MAC-2):** `stable` and `snapshot` as the rest of BxOS; the catalog is signed with the BxOS release key; `bxos.ai/mac` runs `bootstrap.sh` from S3.
 - **Escrow:** v1 has no automatic sending. The recovery key is shown as text and a QR code, and the person stores it (company password manager or IT). Automatic escrow comes later, with a company code in the team policy file sent with the key.
 
 Nothing is open.
@@ -189,7 +214,14 @@ Nothing is open.
 |---|---|---|
 | MAC-0 | This contract, reviewed | installer-mac |
 | MAC-1 | Spike (done), then factory `EDITION=mac`: a full install, Limine under U-Boot, layout, the package for Asahi's engine, image checks. Encryption is MAC-4 | bx-os |
-| MAC-2 | `bootstrap.sh`, signed catalog, S3 publish | installer-mac, bx-os CI |
+| MAC-2 | `bootstrap.sh`, signed catalog, S3 publish: | |
+| M2-1 | Spike on a macOS arm64 runner: Ed25519 with macOS `openssl`, resumed downloads, ESP by FAT serial | installer-mac |
+| M2-2 | This contract, sections 5 and 6.1 | installer-mac |
+| M2-3 | `try/factory/mac-catalog.sh` and `mac-models.json`, with tests | bx-os |
+| M2-4 | Publish job: image, engine copy, signed catalog to S3 | bx-os CI |
+| M2-5 | `bootstrap.sh`, the engine lock file, tests with stand-in commands, CI on Ubuntu and macOS, release to S3 | installer-mac |
+| M2-6 | `bxos.ai/mac` and a docs page | bx-os |
+| M2-7 | First real install on an M1 or M2 | both |
 | MAC-3 | `bxos-mac` and the app: check, plan, download, install, Recovery screens | installer-mac |
 | MAC-4 | Mac first boot, recovery key QR, policy and compliance (escrow later) | bx-os |
 | MAC-5 | Removal, `.pkg` for MDM, signing, CI, a real M1/M2 test record | both |
