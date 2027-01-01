@@ -1,0 +1,28 @@
+# M2-1 spike (docs/CONTRACT.md 6.1): what stock macOS on Apple Silicon gives bootstrap.sh. The probe lines go to the job summary.
+# Deleted with spike/ once bootstrap.sh exists (M2-5).
+name: Spike (macOS arm64)
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    name: M2-1 probe on ${{ matrix.os }} (arm64)
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Syntax
+        run: sh -n spike/probe.sh
+      - name: Probe (as root, as bootstrap.sh runs its disk steps)
+        run: |
+          sudo sh spike/probe.sh spike/fixtures | tee probe.txt
+          { echo '```'; cat probe.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: m2-1-probe-${{ matrix.os }}
+          path: probe.txt
