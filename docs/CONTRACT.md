@@ -73,7 +73,9 @@ Spike (MAC-1), 2026-12-31: package names and versions proven from the repositori
 | `VERSION/` | `bxos-mac-VERSION.zip`, `installer_data.json`, `IMAGE`, `PACKAGES`, `BUILD` | bx-os CI, once per image |
 | `engine/installer-vX.Y.Z.tar.gz` | Asahi's engine, copied from `cdn.asahilinux.org` after its sha256 matched the lock file | bx-os CI |
 | `stable/` and `snapshot/` | `catalog.json` and `catalog.json.sig` | bx-os CI, signed |
-| `bootstrap.sh` and `install.bxs` | the terminal installer (section 6.1) | installer-mac release |
+| `latest.json` | the newest image per channel, for people and tools | bx-os CI |
+| `installer/` | `X.Y.Z-snapshot/` and `X.Y.Z/` folders of the terminal installer, and `latest.json` (section 6.1) | installer-mac release |
+| `bootstrap.sh` and `install.bxs` | the terminal installer `bxos.ai/mac` runs: copies of the newest stable release (section 6.1) | installer-mac release from `main` |
 
 - **Channels:** `stable` (a release from `main`, the default) and `snapshot` (from `development`), the same names as the rest of BxOS.
 - **Signature:** Ed25519, with the BxOS release key: the private key is the GitHub secret `BXOS_SIGNING_KEY`, the public key is bx-os `src/resources/keys/release.pub`, the one `install.sh` and `bxos update` already check. `install.bxs` and the app carry the public key. A catalog without a valid signature is refused; there is no unsigned mode.
@@ -101,39 +103,63 @@ Spike (MAC-1), 2026-12-31: package names and versions proven from the repositori
 `https://bxos.ai/mac` is a three-line script on the website that downloads `bxos/mac/bootstrap.sh` from S3 and runs it with the arguments given, so a fix to `bootstrap.sh` needs no website release.
 
 ```
-curl -fsSL https://bxos.ai/mac | sh -s -- [--channel=stable|snapshot] [--answers=FILE] [--dry-run]
+curl -fsSL https://bxos.ai/mac | sh -s -- [--channel=stable|snapshot] [--dry-run]
 ```
 
-Exits as section 6.2: 0 done, 2 bad input, 4 a refused precondition (named), 6 a step failed (named).
+Exits as section 6.2: 0 done, 2 bad input, 4 a refused precondition (named), 6 a step failed (named). `--answers=FILE` comes with MAC-4 (section 6.3); until then it is refused (2) with a message that says so.
 
 The installer is two files, released together by this repo. `bootstrap.sh` is the only shell: it gets MatchBox and hands over. `install.bxs` is BoxLang and does the install (see `AGENTS.md`).
 
-`bootstrap.sh` (POSIX sh, stock macOS, no Homebrew, about 20 lines):
+| Path in this repo | What |
+|---|---|
+| `installer/bootstrap.sh` | POSIX sh, stock macOS, no Homebrew, about 25 lines |
+| `installer/install.bxs` | the install, run by MatchBox; carries the engine pin and the BxOS release public key |
+| `installer/VERSION` | the installer's version, `X.Y.Z` |
+| `tests/*.bxs` | the tests, run with `matchbox tests/NAME.bxs` |
+| `.github/workflows/ci.yml` | the tests on Ubuntu and on a macOS arm64 runner |
+| `.github/workflows/release.yml` | the release to S3 (below) |
+
+`bootstrap.sh`:
 1. Refuses (4): not macOS, not arm64.
 2. Gets MatchBox into `~/Library/Caches/BxOS Installer/matchbox/` and checks it:
-   - **Now (until MatchBox releases the signature functions):** the MatchBox snapshot. It downloads `https://downloads.ortussolutions.com/ortussolutions/matchbox/snapshot/version.json` and `matchbox-macos-arm64` next to it, and checks the file's sha256 (`/usr/bin/shasum -a 256`) against the one `version.json` lists for it. The snapshot changes on every MatchBox push, so nothing can be pinned yet.
-   - **After the release:** the release's own folder (`.../matchbox/VERSION/matchbox-macos-arm64`, which never changes), with its sha256 pinned in `bootstrap.sh`. Moving to a newer MatchBox is an installer-mac release.
-3. Downloads `bxos/mac/install.bxs` and checks its sha256 against the value pinned in `bootstrap.sh`.
+   - **Now:** the MatchBox snapshot. It downloads `https://downloads.ortussolutions.com/ortussolutions/matchbox/snapshot/version.json` and `matchbox-macos-arm64` next to it, and checks the file's sha256 (`/usr/bin/shasum -a 256`) against the one `version.json` lists for it. The snapshot changes on every MatchBox push, so nothing can be pinned yet.
+   - **After a MatchBox release that has the signature functions and BoxLang's `http()` (HTTP-1):** the release's own folder (`.../matchbox/VERSION/matchbox-macos-arm64`, which never changes), with its sha256 pinned in `bootstrap.sh`. Moving to a newer MatchBox is an installer-mac release.
+3. Downloads `install.bxs` from the folder written into `bootstrap.sh` at release (below) and checks its sha256 against the value written next to it.
 4. Runs `matchbox install.bxs` with the same arguments and exits with its exit code.
 
-`install.bxs` (BoxLang, run by MatchBox):
-1. Refuses (4): booted from an external disk, a macOS older than Asahi's engine accepts.
+`install.bxs`:
+1. Refuses (4): not macOS on arm64, a macOS older than Asahi's engine accepts, booted from an external disk.
 2. Downloads the engine and checks its size and sha256 (`hash()`) against the values pinned in `install.bxs`.
-3. Downloads `CHANNEL/catalog.json` and its `.sig`, checks the signature with `signatureVerify()` and the public key it carries, then the sequence (section 5), and checks that the catalog names the same engine.
-4. Downloads the whole zip into `~/Library/Caches/BxOS Installer/` (a stopped download resumes) and checks its size and sha256. The engine is never given a URL: it streams the zip with no checksum.
-5. Writes `installer_data.json` with `package` set to the file name, puts the zip in `os/` next to it, and runs the engine (`sudo ./install.sh`, with `systemExecute( inheritIO = true )` so it stays interactive) from that folder with `REPO_BASE` set to it (the engine opens `REPO_BASE/os/PACKAGE` from disk; checked in `src/osinstall.py`). Asahi's statistics report stays off (no `REPORT`).
-6. After the engine finishes, finds the new ESP by its FAT serial (the `volume_id` of `installer_data.json`, read from each FAT partition's boot sector with `fileReadBinary()`), mounts it and writes `bxos/answers.json` when `--answers` was given.
+3. Downloads `CHANNEL/catalog.json` and its `.sig` and checks, in order: the signature (`signatureVerify()` with the public key it carries); the sequence (section 5: an older catalog is refused, and the highest one seen is saved only after every check passed); that the catalog names the same engine as the pin; that this Mac's board is in `models` (the board read the way Asahi's engine reads it, checked against its `src/main.py` in M2-5).
+4. `--dry-run` stops here, prints the plan (Mac, macOS, channel, image version and size, engine version) and exits 0.
+5. Downloads the whole zip into `~/Library/Caches/BxOS Installer/` and checks its size and sha256. A zip already there with the right size and sha256 is used as it is. A failed download starts again from zero, up to 3 times; resuming a stopped download waits for a resume option in `http()` in BoxLang and MatchBox (a ticket). The engine is never given a URL: it streams the zip with no checksum.
+6. Writes `installer_data.json` with `package` set to the file name, puts the zip in `os/` next to it, and runs the engine (`sudo ./install.sh`, with `systemExecute( inheritIO = true )` so it stays interactive) from that folder with `REPO_BASE` set to it (the engine opens `REPO_BASE/os/PACKAGE` from disk; checked in `src/osinstall.py`). Asahi's statistics report stays off (no `REPORT`).
 7. Prints the Recovery steps.
 
-`--dry-run` stops after step 3 and prints the plan (Mac, channel, image version and size). Asahi's engine stays interactive in the terminal here. This is MAC-2, the first release.
+Writing `bxos/answers.json` to the new ESP after the engine (found by its FAT serial, proven in the spike below) is MAC-4.
 
-To prove in M2-5, on the macOS runner: the downloaded MatchBox runs without a Gatekeeper prompt (a file `curl` writes has no quarantine flag, but Apple Silicon needs at least an ad hoc signature); `http()` resumes the zip download with a `Range` header; `systemExecute( inheritIO = true )` keeps the engine's prompts working under `sudo`.
+Downloads use MatchBox's `http()` with the same calls as BoxLang's (HTTP-1 in MatchBox), so `install.bxs` waits for that change to reach the MatchBox snapshot.
+
+**Tests** need no Mac and no real network:
+- A local server (`matchbox --serve`) serves a stand-in engine, a zip and a catalog signed with a throwaway key made by `generateKeyPair()` in the test.
+- Stand-in `uname`, `sw_vers`, `diskutil` and `sudo` go first on `PATH`; the stand-in engine records how it was run.
+- `install.bxs` reads these settings from the environment, so a test points it at the stand-ins: `BXOS_MAC_BASE_URL`, `BXOS_MAC_PUBLIC_KEY_FILE`, `BXOS_MAC_ENGINE_LOCK_FILE`, `BXOS_MAC_CACHE_DIRECTORY`, `BXOS_MAC_STATE_DIRECTORY`. Someone who can set a person's environment already runs code as that person, so these add no new way in.
+- The macOS runner also proves: the downloaded MatchBox runs without a Gatekeeper prompt (a file `curl` writes has no quarantine flag, but Apple Silicon needs at least an ad hoc signature); `systemExecute( inheritIO = true )` keeps the engine's prompts working under `sudo`; `--dry-run` against the real snapshot catalog, once bx-os has published one.
+
+**Releases**, the same flow as the rest of BxOS:
+
+| From | S3, under `bxos/mac/` | GitHub |
+|---|---|---|
+| `development` | `installer/X.Y.Z-snapshot/` (`bootstrap.sh`, `install.bxs`), replaced by the next snapshot; the `snapshot` entry of `installer/latest.json` | the rolling release `snapshot` |
+| `main` | `installer/X.Y.Z/`, never touched again; the `stable` entry of `installer/latest.json`; then copies at `bootstrap.sh` and `install.bxs`, which `bxos.ai/mac` runs | tag `vX.Y.Z` and a release; `development` moves to the next minor |
+
+Each `bootstrap.sh` gets `install.bxs` from its own folder (the top-level copy from the top level): the release writes that folder's URL and `install.bxs`'s sha256 into it. A snapshot is tried with `curl -fsSL .../bxos/mac/installer/X.Y.Z-snapshot/bootstrap.sh | sh -s -- --channel=snapshot --dry-run`.
 
 Spike (M2-1), 2026-12-31, on a GitHub macOS 15.8 arm64 runner with stock tools only (`spike/probe.sh`):
 - **Signature:** macOS ships LibreSSL 3.3.6 as `/usr/bin/openssl`; it cannot load an Ed25519 public key, so it cannot check the catalog. The spike then checked it with the engine's own Python and its bundled OpenSSL 3 `libcrypto` (through `ctypes`): proven to accept the signed catalog and refuse a changed one. That workaround is replaced: `install.bxs` uses `signatureVerify()`, added to BoxLang (BL-2883) and MatchBox (BL-2884) for this, so no Python or OpenSSL is needed.
 - **Downloads:** `curl -C -` resumes the engine download and the sha256 matches the pin.
 - **JSON:** stock macOS has no `jq`; `plutil -extract` reads `installer_data.json`. `install.bxs` reads JSON with `deserializeJSON()`.
-- **The ESP:** `diskutil info` does not show a FAT serial. Step 6 reads it from each FAT partition's boot sector (offset 67, 4 bytes, little endian), proven. macOS derives a FAT volume's `VolumeUUID` from its serial (the same serial on two disks gave the same UUID), so the serial is also a stable handle after mounting. The ESP mounts and takes `bxos/answers.json`.
+- **The ESP:** `diskutil info` does not show a FAT serial. The answers step (MAC-4) reads it from each FAT partition's boot sector (offset 67, 4 bytes, little endian), proven. macOS derives a FAT volume's `VolumeUUID` from its serial (the same serial on two disks gave the same UUID), so the serial is also a stable handle after mounting. The ESP mounts and takes `bxos/answers.json`.
 
 ### 6.2 `bxos-mac` (ships inside the app, also for scripts and MDM)
 
@@ -219,6 +245,7 @@ Decided with the owner (2026-12-31):
 - **Next:** the MAC-1 spike first.
 
 - **Channels and key (MAC-2):** `stable` and `snapshot` as the rest of BxOS; the catalog is signed with the BxOS release key; `bxos.ai/mac` runs `bootstrap.sh` from S3.
+- **Terminal installer (M2-5), 2027-01-01:** a failed image download starts again from zero (up to 3 times) until `http()` can resume; MatchBox's `http()` first gets BoxLang's calls (HTTP-1), all of them, and the old struct form goes; `--answers` moves to MAC-4; installer releases follow the rest of BxOS (`X.Y.Z-snapshot` from `development`, `X.Y.Z` from `main`).
 - **Escrow:** v1 has no automatic sending. The recovery key is shown as text and a QR code, and the person stores it (company password manager or IT). Automatic escrow comes later, with a company code in the team policy file sent with the key.
 
 Nothing is open.
@@ -234,7 +261,8 @@ Nothing is open.
 | M2-2 | This contract, sections 5 and 6.1 | installer-mac |
 | M2-3 | `try/factory/mac-catalog.bxs` (builds and signs the catalog with `signatureCreate()`) and `mac-models.json`, with tests | bx-os |
 | M2-4 | Publish job: image, engine copy, signed catalog to S3 | bx-os CI |
-| M2-5 | `bootstrap.sh` and `install.bxs`, the engine lock file, `.bxs` tests with stand-in commands, CI on Ubuntu and macOS, release to S3 | installer-mac |
+| HTTP-1 | `http()` with BoxLang's calls, all of them; the old struct form goes | matchbox |
+| M2-5 | `bootstrap.sh` and `install.bxs` (after HTTP-1), `.bxs` tests with stand-in commands and a local server, CI on Ubuntu and macOS, releases to S3 | installer-mac |
 | M2-6 | `bxos.ai/mac` and a docs page | bx-os |
 | M2-7 | First real install on an M1 or M2 | both |
 | MAC-3 | `bxos-mac` and the app: check, plan, download, install, Recovery screens | installer-mac |
